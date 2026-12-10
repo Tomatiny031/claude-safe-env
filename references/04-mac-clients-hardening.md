@@ -143,9 +143,82 @@ ensure_browser_prefs || true
 
 ---
 
-## Step 4.2 — Claude Desktop Launcher (`~/.local/bin/claude-desktop`)
+## Step 4.2 — Claude Desktop Launcher & System-Level Lock (`egressProxyUrl` + Firewall)
+
+Claude Desktop (`com.anthropic.claudefordesktop`) has two unique macOS behaviors that CLI `--proxy-server` alone cannot solve:
+1. **MDM `egressProxyUrl` Precedence Trap**: If the user previously installed a macOS Configuration Profile setting `egressProxyUrl` in `/Library/Managed Preferences/<user>/com.anthropic.claudefordesktop.plist` (or `/Library/Managed Preferences/com.anthropic.claudefordesktop.plist`), Claude Desktop **silently ignores `--proxy-server` and `HTTP_PROXY`** and forces all traffic (including its built-in Code tab) to the old profile's port!
+2. **Auto-Update `[stealth-relaunch]` Drops CLI Flags**: When Claude Desktop auto-updates and relaunches itself, CLI `--proxy-server` flags from the wrapper are dropped, whereas an `egressProxyUrl` macOS Configuration Profile **survives auto-updates and accidental direct launches of `/Applications/Claude.app`**.
+
+### A. Install/Update macOS Configuration Profile (`egressProxyUrl = http://127.0.0.1:17898`)
+
+1. Check for existing profiles first:
+   ```bash
+   profiles list -verbose | grep -i -C 5 claude || true
+   plutil -p "/Library/Managed Preferences/${USER}/com.anthropic.claudefordesktop.plist" 2>/dev/null || true
+   ```
+   If an old profile points to another port, instruct the user to remove it in **System Settings → General → Device Management (系统设置 → 通用 → 设备管理)**.
+2. Generate `~/.config/claude-egress/Claude-Pinned-Proxy-17898.mobileconfig` (generate fresh UUIDs with `uuidgen`, validate with `plutil -lint`):
+   ```xml
+   <?xml version="1.0" encoding="UTF-8"?>
+   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+   <plist version="1.0">
+   <dict>
+     <key>PayloadContent</key>
+     <array>
+       <dict>
+         <key>PayloadType</key>
+         <string>com.anthropic.claudefordesktop</string>
+         <key>PayloadVersion</key>
+         <integer>1</integer>
+         <key>PayloadIdentifier</key>
+         <string>local.claude-safe-env.pinned-proxy-17898.desktop</string>
+         <key>PayloadUUID</key>
+         <string><UUID_INNER></string>
+         <key>PayloadDisplayName</key>
+         <string>Claude Residential Proxy (17898)</string>
+         <key>egressProxyUrl</key>
+         <string>http://127.0.0.1:17898</string>
+       </dict>
+     </array>
+     <key>PayloadDescription</key>
+     <string>Pins Claude Desktop (including auto-update relaunches and built-in Code tab) to local residential sidecar 127.0.0.1:17898.</string>
+     <key>PayloadDisplayName</key>
+     <string>Claude Residential Proxy (17898)</string>
+     <key>PayloadIdentifier</key>
+     <string>local.claude-safe-env.pinned-proxy-17898</string>
+     <key>PayloadOrganization</key>
+     <string>Local Setup</string>
+     <key>PayloadRemovalDisallowed</key>
+     <false/>
+     <key>PayloadScope</key>
+     <string>User</string>
+     <key>PayloadType</key>
+     <string>Configuration</string>
+     <key>PayloadUUID</key>
+     <string><UUID_OUTER></string>
+     <key>PayloadVersion</key>
+     <integer>1</integer>
+   </dict>
+   </plist>
+   ```
+3. Instruct the user to double-click the `.mobileconfig` and install it via **System Settings → General → Device Management**.
+4. Verify in `~/Library/Logs/Claude/main.log` after launch:
+   `[egress-proxy] pinned to fixed proxy at 127.0.0.1:17898; OS proxy settings ignored`.
+
+### B. Optional Kernel-Level Firewall Kill-Switch (LuLu)
+
+If the user runs **LuLu** (or wants a kernel-level kill-switch so `/Applications/Claude.app/*` physically cannot reach any IP/port other than `127.0.0.1:17898`):
+- Configure 4 rules for `/Applications/Claude.app/*`:
+  1. `BLOCK` `*:*`
+  2. `BLOCK` `127.0.0.1:*`
+  3. `BLOCK` `::1:*`
+  4. `ALLOW` `127.0.0.1:17898`
+- **Pitfall**: If LuLu already had rules from an older setup pointing to another port, `17898` will immediately fail with `net::ERR_PROXY_CONNECTION_FAILED` (zero packets reaching Mihomo) until the `ALLOW` rule is updated to `127.0.0.1:17898`.
+
+### C. Claude Desktop Launcher (`~/.local/bin/claude-desktop`)
 
 Uses the exact same pattern targeting `/Applications/Claude.app` (`com.anthropic.claudefordesktop`), passing:
+- **MDM pre-flight guard (`ensure_no_mdm_hijack`)**: reads `/Library/Managed Preferences/${USER}/com.anthropic.claudefordesktop.plist` and `/Library/Managed Preferences/com.anthropic.claudefordesktop.plist` with `PlistBuddy`; if `egressProxyUrl` is set to anything other than `http://127.0.0.1:17898`, displays a critical alert and **aborts launch** (`return 1`).
 - `open -na /Applications/Claude.app --env HTTP_PROXY=... --env HTTPS_PROXY=... --env ALL_PROXY=... --env NO_PROXY=... --env TZ=<TARGET_TZ> --env LANG=en_US.UTF-8 --env LC_ALL=en_US.UTF-8`
 - `--args --proxy-server=http://127.0.0.1:17898 --proxy-bypass-list="localhost;127.0.0.1;::1;192.168.0.0/16;10.0.0.0/8;172.16.0.0/12" --lang=en-US --disable-quic`
 - App-scoped `defaults write com.anthropic.claudefordesktop AppleLanguages -array "en-US"` and `WebRtcIPHandling -string "disable_non_proxied_udp"` + JXA update of `~/Library/Application Support/Claude/Preferences`.

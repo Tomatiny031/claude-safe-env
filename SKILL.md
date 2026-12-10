@@ -79,7 +79,10 @@ Read [references/04-mac-clients-hardening.md](references/04-mac-clients-hardenin
   - App-scoped `defaults write com.google.Chrome.beta AppleLanguages -array "en-US"` and **`WebRtcIPHandling -string "disable_non_proxied_udp"`** (plus JXA-updated `Preferences` — **never `/usr/bin/python3` inside LaunchServices `.app` bundles!**)
   - `--disable-quic --disable-component-update --disable-background-networking`
   - `xattr -cr` before `codesign --force --deep --sign -` and verify with `codesign --verify --deep --strict`.
-- **Claude Desktop Launcher**: Dedicated `.app` launcher with the same `open -na --env`, app-scoped `com.anthropic.claudefordesktop` WebRTC/language policies, running-instance safety prompt (detects accidental unproxied launch), and fail-closed port check.
+- **Claude Desktop System-Level Lock (3 Layers)**:
+  1. **macOS MDM Configuration Profile (`egressProxyUrl = http://127.0.0.1:17898`)**: Anthropic's native highest-priority lock for `com.anthropic.claudefordesktop` — survives background auto-update relaunches (`[stealth-relaunch]`), accidental clicks on `/Applications/Claude.app`, and Desktop's built-in Code tab. **CRITICAL**: Always inspect `/Library/Managed Preferences/` first for any stale `egressProxyUrl` profile pointing to an old proxy port, because `egressProxyUrl` silently overrides `--proxy-server` and `HTTP_PROXY`!
+  2. **Dedicated `.app` Launcher**: Pre-flight MDM hijack check + fail-closed port check + `open -na --env TZ=<TARGET_TZ>` + app-scoped WebRTC/language policies + running-instance guard.
+  3. **Optional Kernel Firewall Kill-Switch (e.g., LuLu)**: Block `/Applications/Claude.app/*` to `*:*`, `127.0.0.1:*`, `::1:*`, and allow **only** `127.0.0.1:17898` (if LuLu is already installed, verify no stale rule allows an old port or blocks `17898`!).
 - **Claude Code CLI & External Workspaces (Orca / T3 Code / IDE)**:
   - Configure `~/.claude/settings.json` `env` (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` = `http://127.0.0.1:17898`, LAN-inclusive `NO_PROXY`, `DISABLE_TELEMETRY=1`; keep CLI `TZ` at host local time so `git commit` timestamps stay normal).
   - Install fail-closed wrapper `~/.local/bin/claude` (ahead of Homebrew/npm `claude` in `PATH`) that verifies `17898` before `exec` and overrides parent proxy vars.
@@ -123,6 +126,8 @@ Run [scripts/audit_mac_isolation.sh](scripts/audit_mac_isolation.sh) and guide t
 | iOS standalone YAML cannot open overseas sites | Mainland UDP DNS poisoned on `GEOIP,CN` + blanket `NETWORK,UDP,REJECT` killed UDP/53 | Full TCP DoH `dns` + targeted `AND,((NETWORK,UDP),(DST-PORT,443)),REJECT` |
 | VLESS+Reality fails via airport relay | Airport server sniffs TLS SNI (`www.apple.com`) and hijacks destination | Connect directly to VPS `<INGRESS_IP>:443` |
 | Desktop/CLI OAuth exposes daily airport IP | Electron/CLI opens OS default browser for Google callback | Copy OAuth URL and paste into dedicated Claude browser |
+| Claude Desktop ignores `--proxy-server=17898` & leaks to old port/airport | Stale macOS MDM profile (`/Library/Managed Preferences/*/com.anthropic.claudefordesktop.plist`) sets `egressProxyUrl` to an old port, which overrides CLI flags and `HTTP_PROXY` | Audit `/Library/Managed Preferences/` & `main.log` `[egress-proxy]`; replace with a clean `egressProxyUrl = http://127.0.0.1:17898` `.mobileconfig` and add MDM pre-flight guard to `claude-desktop` |
+| Claude Desktop loses proxy after auto-update or hits `ERR_PROXY_CONNECTION_FAILED` | (1) Auto-update `[stealth-relaunch]` drops CLI flags; (2) host firewall (e.g., LuLu) still allows only an old port and blocks `17898` | Pin `egressProxyUrl = http://127.0.0.1:17898` via `.mobileconfig` (survives auto-updates) AND update LuLu `/Applications/Claude.app/*` rule to allow `127.0.0.1:17898` only; verify live `lsof` sockets |
 
 ---
 

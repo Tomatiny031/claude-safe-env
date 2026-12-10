@@ -69,6 +69,9 @@ Run `bash scripts/audit_mac_isolation.sh <EGRESS_IP>` and verify every item:
 - [ ] `127.0.0.1:17898` active, exit IP strictly `<EGRESS_IP>`, Anthropic reachable.
 - [ ] Primary-down failover keeps `<EGRESS_IP>`; all-down fail-closed returns error with zero leak.
 - [ ] `Claude 专用浏览器.app` and `Claude 桌面端（家宽）.app` pass `codesign --verify --deep --strict` and cold-launch cleanly at `nice = 0`.
+- [ ] **Claude Desktop MDM & Firewall Check**: `/Library/Managed Preferences/*/com.anthropic.claudefordesktop.plist` has NO stale `egressProxyUrl` pointing to another port (ideally pinned to `http://127.0.0.1:17898`), `~/Library/Logs/Claude/main.log` shows `[egress-proxy] pinned to fixed proxy at 127.0.0.1:17898`, and if LuLu firewall is installed, `/Applications/Claude.app/*` allows **only** `127.0.0.1:17898` and blocks `*:*`, `127.0.0.1:*`, `::1:*`.
+- [ ] **Live Socket Audit (`lsof`)**: While Claude Desktop / Dedicated Browser / Claude Code are open and active, all established TCP sockets go strictly to `127.0.0.1:17898` (0 direct WAN connections, 0 UDP sockets, 0 connections to other local proxy ports), and the sidecar `/connections` endpoint confirms traffic exits through the residential proxy group.
+  - *Note on `Where you're logged in`*: Anthropic freezes each session row's `Location` to the IP recorded at `Signed in` time. Fixing a misrouted proxy immediately secures all live requests, even though the old row's static label won't change unless that single session is logged out (never click `Log out of all devices` unnecessarily) and signed back in over `17898`.
 - [ ] Inside dedicated Chrome Beta, `https://ip.net.coffee/claude/` shows:
   - All exit IPs == `<EGRESS_IP>` (ISP / residential, clean trust score, VPN/Proxy/Tor/Abuse all green)
   - DNS leak = none

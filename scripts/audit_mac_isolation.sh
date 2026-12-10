@@ -121,7 +121,138 @@ for app_path in "$HOME/Applications/"*Claude*.app; do
   fi
 done
 
-echo "=== 7. Host System State (Should Remain Untouched) ==="
+echo "=== 7. Claude Desktop MDM Profile (egressProxyUrl) & Log Audit ==="
+CUR_USER="${USER:-$(/usr/bin/id -un)}"
+MDM_FOUND=0
+for mdm_plist in \
+  "/Library/Managed Preferences/${CUR_USER}/com.anthropic.claudefordesktop.plist" \
+  "/Library/Managed Preferences/com.anthropic.claudefordesktop.plist"; do
+  if [[ -r "$mdm_plist" ]]; then
+    MDM_URL=$(/usr/libexec/PlistBuddy -c 'Print :egressProxyUrl' "$mdm_plist" 2>/dev/null || true)
+    if [[ -n "$MDM_URL" ]]; then
+      MDM_FOUND=1
+      if [[ "$MDM_URL" == "$PROXY_URL" ]]; then
+        pass "MDM profile pins Claude Desktop egressProxyUrl = ${MDM_URL} (${mdm_plist})"
+      else
+        fail "MDM profile hijacks Claude Desktop egressProxyUrl = ${MDM_URL} (overrides --proxy-server! Expected ${PROXY_URL})"
+      fi
+    fi
+  fi
+done
+if (( MDM_FOUND == 0 )); then
+  warn "No macOS MDM egressProxyUrl profile found for Claude Desktop (recommend installing one so auto-update relaunches stay locked to ${PROXY_URL})"
+fi
+
+CLAUDE_MAIN_LOG="$HOME/Library/Logs/Claude/main.log"
+if [[ -r "$CLAUDE_MAIN_LOG" ]]; then
+  LAST_PIN=$(/usr/bin/grep -E '\[egress-proxy\] pinned to' "$CLAUDE_MAIN_LOG" 2>/dev/null | /usr/bin/tail -n 1 || true)
+  if [[ -n "$LAST_PIN" ]]; then
+    if printf '%s\n' "$LAST_PIN" | /usr/bin/grep -q "127.0.0.1:${PROXY_PORT}"; then
+      pass "Claude Desktop main.log latest [egress-proxy] pin matches 127.0.0.1:${PROXY_PORT}"
+    else
+      fail "Claude Desktop main.log latest [egress-proxy] pin mismatch: ${LAST_PIN}"
+    fi
+  fi
+fi
+
+echo "=== 8. Firewall (LuLu) & Live Socket Leak Audit ==="
+LULU_RULES="/Library/Objective-See/LuLu/rules.plist"
+if [[ -r "$LULU_RULES" ]]; then
+  LULU_STATUS=$(/usr/bin/python3 - "$LULU_RULES" "$PROXY_PORT" <<'PY'
+import plistlib, sys
+rules_path, proxy_port = sys.argv[1], str(sys.argv[2])
+try:
+    with open(rules_path, "rb") as f:
+        d = plistlib.load(f)
+except Exception as e:
+    print(f"WARN|Could not parse LuLu rules.plist: {e}")
+    sys.exit(0)
+objs = d.get("$objects", [])
+def resolve(x, depth=0):
+    if depth > 4: return repr(x)
+    if isinstance(x, plistlib.UID): return resolve(objs[x.data], depth + 1)
+    if isinstance(x, dict):
+        if "NS.objects" in x: return [resolve(i, depth + 1) for i in x["NS.objects"]]
+        if "NS.keys" in x: return {resolve(k, depth + 1): resolve(v, depth + 1) for k, v in zip(x["NS.keys"], x["NS.objects"])}
+        return {k: resolve(v, depth + 1) for k, v in x.items() if k != "$class"}
+    return x
+
+allows, blocks = [], []
+for o in objs:
+    if isinstance(o, dict) and "path" in o:
+        p = str(resolve(o["path"]))
+        if "/Applications/Claude.app" in p:
+            r = resolve(o)
+            entry = (str(r.get("endpointAddr", "")), str(r.get("endpointPort", "")))
+            if r.get("action") == 1:
+                allows.append(entry)
+            else:
+                blocks.append(entry)
+
+if not allows and not blocks:
+    print("INFO|No LuLu rules specifically scoped to /Applications/Claude.app")
+else:
+    bad_allows = [f"{a}:{p}" for a, p in allows if not (a == "127.0.0.1" and p == proxy_port)]
+    has_good_allow = ("127.0.0.1", proxy_port) in allows
+    has_block_all = ("*", "*") in blocks
+    has_block_loop = ("127.0.0.1", "*") in blocks
+    if bad_allows:
+        print(f"FAIL|LuLu allows Claude.app to non-sidecar endpoint(s): {', '.join(bad_allows)}")
+    elif has_block_loop and not has_good_allow:
+        print(f"FAIL|LuLu blocks 127.0.0.1:* for Claude.app without allowing 127.0.0.1:{proxy_port}")
+    elif has_good_allow and has_block_all:
+        print(f"PASS|LuLu firewall locks /Applications/Claude.app/* strictly to 127.0.0.1:{proxy_port}")
+    elif has_good_allow:
+        print(f"PASS|LuLu allows /Applications/Claude.app/* -> 127.0.0.1:{proxy_port}")
+    else:
+        print(f"WARN|LuLu rules for Claude.app present but incomplete: allows={allows} blocks={blocks}")
+PY
+)
+  LULU_LEVEL="${LULU_STATUS%%|*}"
+  LULU_MSG="${LULU_STATUS#*|}"
+  case "$LULU_LEVEL" in
+    PASS) pass "$LULU_MSG" ;;
+    WARN) warn "$LULU_MSG" ;;
+    FAIL) fail "$LULU_MSG" ;;
+    *) echo "  [INFO] $LULU_MSG" ;;
+  esac
+fi
+
+LIVE_PINNED=0
+LIVE_BAD_WAN=0
+LIVE_OTHER_LOOP=0
+for pid in $(/usr/bin/pgrep -f '/Applications/Claude.app|ClaudeBrowserProfile|/opt/homebrew/bin/claude' 2>/dev/null || true); do
+  PROC_NAME=$(/bin/ps -p "$pid" -o comm= 2>/dev/null | /usr/bin/awk -F/ '{print $NF}')
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    [[ "$line" == *"(LISTEN)"* ]] && continue
+    if [[ "$line" == *"UDP "* ]]; then
+      fail "Live UDP socket on Claude process ${PROC_NAME} (PID ${pid}): ${line}"
+      LIVE_BAD_WAN=$((LIVE_BAD_WAN + 1))
+      continue
+    fi
+    REMOTE=$(printf '%s\n' "$line" | /usr/bin/awk '{for(i=1;i<=NF;i++) if($i ~ /->/) {split($i,a,"->"); print a[2]; exit}}')
+    [[ -z "$REMOTE" ]] && continue
+    if [[ "$REMOTE" == "127.0.0.1:${PROXY_PORT}" ]]; then
+      LIVE_PINNED=$((LIVE_PINNED + 1))
+    elif [[ "$REMOTE" == 127.0.0.1:* || "$REMOTE" == "[::1]:"* ]]; then
+      warn "Live Claude process ${PROC_NAME} (PID ${pid}) connected to non-sidecar loopback ${REMOTE}"
+      LIVE_OTHER_LOOP=$((LIVE_OTHER_LOOP + 1))
+    else
+      fail "Live Claude process ${PROC_NAME} (PID ${pid}) connected directly outside sidecar: ${REMOTE}"
+      LIVE_BAD_WAN=$((LIVE_BAD_WAN + 1))
+    fi
+  done < <(/usr/sbin/lsof -nP -a -p "$pid" -i 2>/dev/null | /usr/bin/tail -n +2 || true)
+done
+if (( LIVE_BAD_WAN == 0 )); then
+  if (( LIVE_PINNED > 0 )); then
+    pass "Live Claude sockets verified: ${LIVE_PINNED} active connection(s) pinned to 127.0.0.1:${PROXY_PORT} (0 direct WAN/UDP leaks)"
+  else
+    echo "  [INFO] No active Claude Desktop / Dedicated Browser / CLI network sockets currently open"
+  fi
+fi
+
+echo "=== 9. Host System State (Should Remain Untouched) ==="
 echo "  System time: $(date)"
 echo "  System proxy: $(/usr/sbin/scutil --proxy | /usr/bin/awk '/HTTP(Enable|Proxy|Port)/{printf "%s=%s ", $1, $3}')"
 echo ""

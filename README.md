@@ -16,6 +16,7 @@ An agent skill for setting up, hardening, and auditing a **strictly isolated, fa
   - 用 macOS 官方 App 级策略 `WebRtcIPHandling=disable_non_proxied_udp` 真正封死 WebRTC UDP 泄露；
   - `.app` 启动器采用原生 JXA（避免 LaunchServices 下 `/usr/bin/python3` `posix_spawn` 崩溃）与 `xattr -cr` 签名校验；
   - 仅在专用浏览器/桌面端进程内设置匹配出口国家的时区与英文语言，**不改动 macOS 全局时间与语言**；
+  - 支持 Claude 桌面端 **三层锁死**（macOS MDM 描述文件 `egressProxyUrl=17898` 抵御自动更新重启 + LuLu 内核级防火墙仅放行 `17898` + 启动器防劫持熔断），并在自检脚本中自动核验 MDM、LuLu 规则与实连套接字；
   - 修复 iOS 独立配置被国内 DNS 污染及全局 UDP 规则误杀 `UDP/53` 的问题。
 - **Phased Guided Workflow（Phase 0 → Phase 7）**：每阶段均含明确的「引导用户操作 → 实测验收 → 通过才进入下一步」卡点；账号与付费订阅环节引导用户自行选择官方合规渠道。
 
