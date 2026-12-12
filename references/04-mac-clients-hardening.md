@@ -260,7 +260,8 @@ Create bundles in `~/Applications/` (Spotlight-searchable, Dock-pinnable):
 3. **Adversarial Verification**:
    - Run `claude -p hi --max-turns 1 --no-session-persistence` with dummy `ANTHROPIC_BASE_URL=https://proxy-precedence-check.invalid`, dummy `ANTHROPIC_API_KEY`, and parent `HTTPS_PROXY` pointing to a local spy TCP socket.
    - Assert spy socket receives **0 hits** and `127.0.0.1:17898` receives the `proxy-precedence-check.invalid:443` dial attempt.
-4. **Note on External Workspaces**:
-   - Workspaces like **Orca** or **IDE terminals** that invoke the local `claude` CLI inherit both `~/.local/bin/claude` and `~/.claude/settings.json` automatically — zero leakage.
-   - Standalone tools with separate config directories (e.g., `Claude Science` / `~/.claude-science/`) do **not** read `~/.claude/settings.json` and must be bound separately or left unused.
-   - Warn the user that large downloads run inside Claude Code's Bash tool (`pip`/`npm`/`git clone`) inherit the 5 Mbps VPS proxy; download multi-hundred-MB artifacts in a normal terminal instead.
+4. **Note on External Workspaces (Orca / T3 Code / IDEs)**:
+   - **Orca**: Orca's background Claude usage fetcher (`api.anthropic.com/api/oauth/usage`) reads `~/.claude/settings.json`'s `HTTP_PROXY`/`HTTPS_PROXY` and routes strictly via `fetchThroughProxy` (fail-closed if it cannot enforce the configured proxy). Its Claude Code sessions also pick up `~/.local/bin/claude` when `~/.local/bin` precedes `/opt/homebrew/bin` in `~/.zshenv` / `~/.zprofile` / `~/.zshrc`. **Caution**: Do NOT add a separate Orca-managed Claude profile with a blank `CLAUDE_CONFIG_DIR` unless its `settings.json` also sets `17898`.
+   - **T3 Code**: T3's `claudeAgent` driver defaults to `binaryPath: "claude"` (resolving `~/.local/bin/claude` via `PATH`) and loads `settingSources: ["user", "project", "local"]` (reading `~/.claude/settings.json`) **only when custom `CLAUDE_CONFIG_DIR` (`homePath`) is left empty**. Keep `homePath` empty (or explicitly set `binaryPath` to `~/.local/bin/claude`), and copy any OAuth login link into the dedicated Claude browser.
+   - Standalone tools with separate config directories (e.g., `~/.claude-science/`) do **not** read `~/.claude/settings.json` and must be bound separately or left unused.
+   - Warn the user that large downloads run inside Claude Code's Bash tool (`pip`/`npm`/`git clone`) inherit the VPS proxy; download multi-hundred-MB artifacts or run heavy web scraping in a normal terminal instead so the residential IP stays clean and uncongested.

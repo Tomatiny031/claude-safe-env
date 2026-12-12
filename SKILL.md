@@ -64,12 +64,13 @@ Read [references/02-server-egress-setup.md](references/02-server-egress-setup.md
 ### Phase 3 — Host Isolated Sidecar Proxy (`127.0.0.1:17898`)
 Read [references/03-mac-isolated-sidecar.md](references/03-mac-isolated-sidecar.md).
 - Deploy a standalone Mihomo binary + minimal config (`~/.config/claude-egress/config.yaml`, `chmod 600`) managed by a user LaunchAgent (`com.claude.egress.plist`), listening **only** on `127.0.0.1:17898` (pure TCP HTTP listener, `ipv6: false`, `disable-udp: true`, `NETWORK,UDP,REJECT`, LAN `DIRECT`, `MATCH` → residential fallback group).
+- **TUN-Bypass Binding**: Bind each direct-dialing outbound proxy (`interface-name: <PHYS_IF>`, e.g., `en0`) and direct DNS (`223.5.5.5#<PHYS_IF>`) to the physical NIC so a host TUN proxy (`utun*` / `198.18.0.x` Fake-IP) stalling after Mac wake can never hijack or drag down the `17898` sidecar.
 - Optionally benchmark 2–3 verified TCP/WS relays **sequentially** (to avoid hitting `sshd MaxStartups`) as `dialer-proxy` backups behind the direct primary route — all ending at the same `<EGRESS_IP>`.
 - **Mandatory 4-Point Gate**:
   1. Live `127.0.0.1:17898` exit IP == `<EGRESS_IP>` and Anthropic endpoints respond.
   2. Ephemeral clone test with primary broken: automatic failover preserves `<EGRESS_IP>`.
   3. Ephemeral clone test with all paths broken: **fail-closed** (`curl` errors, zero IP leak).
-  4. Host isolation check: `scutil --proxy`, daily proxy client, Codex, and Antigravity untouched.
+  4. Host isolation & TUN-bypass check: `scutil --proxy`, daily proxy client, Codex, and Antigravity untouched; sidecar outbound sockets use the physical LAN IP (not `172.19.x.x` / `198.18.x.x`).
 
 ### Phase 4 — Isolated Client Launchers & CLI Hardening
 Read [references/04-mac-clients-hardening.md](references/04-mac-clients-hardening.md).
@@ -112,6 +113,11 @@ Run [scripts/audit_mac_isolation.sh](scripts/audit_mac_isolation.sh) and guide t
 - Confirm all 3 exit IPs equal `<EGRESS_IP>`, trust score clean (`hosting: false`, `proxy: false`), DNS leak = none, **WebRTC UDP leak = none**.
 - Confirm VPS **auto-renewal & balance alerts** + calendar reminder 5 days before expiry so the clean fixed IP is never lost to expiration.
 
+### Phase 8 — Future Server Migration (Zero-Reinstall Cutover)
+Read [references/07-server-migration.md](references/07-server-migration.md) whenever the user switches to a new residential/ISP VPS (or considers dropping a paid acceleration IP on a dual-IP VPS):
+- 90% of host setup (`17898`, LaunchAgent, signed `.app` bundles, MDM `egressProxyUrl`, LuLu firewall rules, `claude` wrapper, `~/.claude/settings.json`, Orca/T3) needs **zero changes** (only update `TZ` if switching countries).
+- Pre-verify the new IP with `verify_ip_purity.py`, deploy the new VPS, dry-run on an ephemeral local port, quit all Claude clients on Mac + mobile, swap `~/.config/claude-egress/config.yaml` + mobile YAMLs simultaneously, wait 6–12 h if changing countries, and run `audit_mac_isolation.sh` to sign off.
+
 ---
 
 ## Real-World Pitfalls Quick Reference
@@ -128,6 +134,8 @@ Run [scripts/audit_mac_isolation.sh](scripts/audit_mac_isolation.sh) and guide t
 | Desktop/CLI OAuth exposes daily airport IP | Electron/CLI opens OS default browser for Google callback | Copy OAuth URL and paste into dedicated Claude browser |
 | Claude Desktop ignores `--proxy-server=17898` & leaks to old port/airport | Stale macOS MDM profile (`/Library/Managed Preferences/*/com.anthropic.claudefordesktop.plist`) sets `egressProxyUrl` to an old port, which overrides CLI flags and `HTTP_PROXY` | Audit `/Library/Managed Preferences/` & `main.log` `[egress-proxy]`; replace with a clean `egressProxyUrl = http://127.0.0.1:17898` `.mobileconfig` and add MDM pre-flight guard to `claude-desktop` |
 | Claude Desktop loses proxy after auto-update or hits `ERR_PROXY_CONNECTION_FAILED` | (1) Auto-update `[stealth-relaunch]` drops CLI flags; (2) host firewall (e.g., LuLu) still allows only an old port and blocks `17898` | Pin `egressProxyUrl = http://127.0.0.1:17898` via `.mobileconfig` (survives auto-updates) AND update LuLu `/Applications/Claude.app/*` rule to allow `127.0.0.1:17898` only; verify live `lsof` sockets |
+| `17898` sidecar stalls (`ERR_CONNECTION_CLOSED`) after Mac sleep/wake | Host daily proxy TUN (`utun*`) captures sidecar's SSH/relay sockets & hijacks DNS into `198.18.0.x` Fake-IPs | Bind direct-dialing sidecar proxies (`interface-name: en0`) and direct DNS (`223.5.5.5#en0`) to the physical NIC so `17898` completely bypasses host TUN |
+| Dropping paid acceleration IP breaks SSH & Mac/mobile Claude | On dual-IP VPSes, SSH port 22 is often closed on the native residential IP while 443 has high latency/loss | Always live-test `nc -b en0 <EGRESS_IP> 22/443` and finish full ephemeral migration BEFORE dropping any ingress IP |
 
 ---
 

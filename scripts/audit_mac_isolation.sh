@@ -34,6 +34,15 @@ if /usr/bin/nc -z -G 1 127.0.0.1 "$PROXY_PORT" </dev/null >/dev/null 2>&1; then
   else
     fail "api.anthropic.com unreachable via ${PROXY_URL}"
   fi
+  SIDECAR_PID=$(/usr/bin/pgrep -f "$HOME/.config/claude-egress/config.yaml" 2>/dev/null | /usr/bin/head -n 1 || true)
+  if [[ -n "$SIDECAR_PID" ]]; then
+    TUN_HIJACK=$(/usr/sbin/lsof -nP -a -p "$SIDECAR_PID" -i 2>/dev/null | /usr/bin/grep -E '198\.18\.|172\.(18|19)\.0\.1:' || true)
+    if [[ -n "$TUN_HIJACK" ]]; then
+      warn "Sidecar PID ${SIDECAR_PID} outbound traffic is captured by host TUN/Fake-IP (add interface-name: en0 and #en0 DNS in config.yaml)"
+    else
+      pass "Sidecar PID ${SIDECAR_PID} outbound sockets bypass host TUN/Fake-IP cleanly"
+    fi
+  fi
 else
   fail "Isolated sidecar proxy 127.0.0.1:${PROXY_PORT} is NOT listening"
 fi

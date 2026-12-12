@@ -28,7 +28,12 @@ If the user has an existing Clash/Mihomo subscription with verified TCP/WS nodes
 ## Step 3.3 — Write `~/.config/claude-egress/config.yaml` (`chmod 600`)
 
 Key design rules:
-- **No `tun:`**, **no `dns:`** (HTTP `CONNECT` passes hostnames directly over SSH to the VPS for clean remote resolution), **no `mixed-port`**, **no `allow-lan`**.
+- **No `tun:`**, **no `mixed-port`**, **no `allow-lan`**.
+- **TUN-Bypass Hardening (CRITICAL if the host runs any TUN-mode proxy app!)**:
+  - When a daily proxy client (Clash Verge, Surge, Mihomo, etc.) runs in **TUN mode (`utun*`)**, it captures all non-loopback outbound sockets and hijacks system DNS into `198.18.0.x` Fake-IPs. If that daily TUN stalls after Mac sleep/wake or blocks port `22`, an unbound `17898` sidecar gets dragged down with it (`ERR_CONNECTION_CLOSED` / `SYN_SENT` via `172.19.x.x -> 198.18.x.x`).
+  - Detect the host's active physical interface (`PHYS_IF=$(route -n get default | awk '/interface:/{print $2; exit}')`, typically `en0` on MacBook Wi-Fi).
+  - Add `interface-name: <PHYS_IF>` **on each direct-dialing outbound proxy** (`residential-direct` and any `relay-backup-*` hops — NOT globally, so `127.0.0.1` loopback stays unaffected, and NOT on `dialer-proxy` chained hops).
+  - Add a minimal direct `dns:` block (`enhanced-mode: redir-host`, `ipv6: false`) whose resolvers append `#<PHYS_IF>` (e.g., `223.5.5.5#en0`, `119.29.29.29#en0`) so backup relay domains resolve to real IPs directly over `<PHYS_IF>` instead of the host TUN's `198.18.0.x` Fake-IP pool. (Client traffic sent via HTTP `CONNECT` still forwards hostnames directly over SSH to the VPS for clean remote resolution.)
 - `ipv6: false` (matches the IPv4-only server `nftables` lock).
 - `external-controller-unix` bound to a private local socket (no extra TCP port).
 - `proxy-groups` contains **only** the `fallback` group of VPS SSH paths (`[Direct, Backup1, Backup2]`), with `disable-udp: true` and **NO `DIRECT` or ordinary-node fallback**.
@@ -45,6 +50,21 @@ ipv6: false
 unified-delay: true
 external-controller-unix: /Users/<USER>/.config/claude-egress/mihomo.sock
 
+dns:
+  enable: true
+  ipv6: false
+  use-hosts: false
+  enhanced-mode: redir-host
+  default-nameserver:
+    - 223.5.5.5#<PHYS_IF>
+    - 119.29.29.29#<PHYS_IF>
+  nameserver:
+    - 223.5.5.5#<PHYS_IF>
+    - 119.29.29.29#<PHYS_IF>
+  proxy-server-nameserver:
+    - 223.5.5.5#<PHYS_IF>
+    - 119.29.29.29#<PHYS_IF>
+
 listeners:
   - name: claude-http
     type: http
@@ -54,11 +74,14 @@ listeners:
 proxies:
   # Optional internal relay hops (only used via dialer-proxy, never directly in proxy-groups)
   - name: relay-backup-1
+    interface-name: <PHYS_IF>
     # ... verified vless/ws or trojan/ws node with udp: false ...
   - name: relay-backup-2
+    interface-name: <PHYS_IF>
     # ... verified vless/ws or trojan/ws node with udp: false ...
 
   - name: residential-direct
+    interface-name: <PHYS_IF>
     type: ssh
     server: <INGRESS_IP>
     port: 22
@@ -183,5 +206,5 @@ Do **not** proceed to Phase 4 until all 4 checks pass:
 3. **Isolated Fail-Closed Test (Ephemeral Mihomo Clone)**:
    Break ALL residential SSH entries (point every SSH proxy to a closed local port) and assert `curl` exits **non-zero** with **no IP returned** (never leaks local or airport IP).
 
-4. **Host Zero-Impact Check**:
-   Confirm `scutil --proxy` is unchanged, daily proxy apps (Clash Verge / Surge / etc.) and other AI tools (Codex / Antigravity) remain connected.
+4. **Host Zero-Impact & TUN-Bypass Check**:
+   Confirm `scutil --proxy` is unchanged, daily proxy apps (Clash Verge / Surge / etc.) and other AI tools (Codex / Antigravity) remain connected, and `lsof -nP -a -p <MIHOMO_PID> -i` shows outbound sockets bound to the physical LAN IP (e.g., `192.168.x.x` on `en0`), **NOT** a virtual TUN address (`172.19.x.x`) or Fake-IP (`198.18.x.x`). *(Note: if the user switches from Wi-Fi `en0` to a USB Ethernet dongle with Wi-Fi off, update `<PHYS_IF>` accordingly.)*

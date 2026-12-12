@@ -16,7 +16,9 @@ An agent skill for setting up, hardening, and auditing a **strictly isolated, fa
   - 用 macOS 官方 App 级策略 `WebRtcIPHandling=disable_non_proxied_udp` 真正封死 WebRTC UDP 泄露；
   - `.app` 启动器采用原生 JXA（避免 LaunchServices 下 `/usr/bin/python3` `posix_spawn` 崩溃）与 `xattr -cr` 签名校验；
   - 仅在专用浏览器/桌面端进程内设置匹配出口国家的时区与英文语言，**不改动 macOS 全局时间与语言**；
-  - 支持 Claude 桌面端 **三层锁死**（macOS MDM 描述文件 `egressProxyUrl=17898` 抵御自动更新重启 + LuLu 内核级防火墙仅放行 `17898` + 启动器防劫持熔断），并在自检脚本中自动核验 MDM、LuLu 规则与实连套接字；
+  - 支持 Claude 桌面端 **三层锁死**（macOS MDM 描述文件 `egressProxyUrl=17898` 抵御自动更新重启 + LuLu 内核级防火墙仅放行 `17898` + 启动器防劫持熔断），并在自检脚本中自动核验 MDM、LuLu 规则、物理网卡绕过 TUN 与实连套接字；
+  - 本机 `17898` 侧车绑定物理网卡出站（`interface-name` + 绑定网卡的直连 DNS），即使宿主机日常 TUN 代理在休眠唤醒后卡死或 Fake-IP 异常，Claude 依然稳连不断；
+  - 内置 **零重装换服迁移 SOP**（换新服务器时本机 90% 配置零改动，只需部署新机 + 替换 `config.yaml` 与手机 YAML）；
   - 修复 iOS 独立配置被国内 DNS 污染及全局 UDP 规则误杀 `UDP/53` 的问题。
 - **Phased Guided Workflow（Phase 0 → Phase 7）**：每阶段均含明确的「引导用户操作 → 实测验收 → 通过才进入下一步」卡点；账号与付费订阅环节引导用户自行选择官方合规渠道。
 
@@ -33,7 +35,8 @@ claude-safe-env/
 │   ├── 03-mac-isolated-sidecar.md       # Standalone Mihomo 17898 sidecar, LaunchAgent & 4-point verification
 │   ├── 04-mac-clients-hardening.md      # Chrome Beta, Desktop launcher, Claude Code/Orca fail-closed wrapper
 │   ├── 05-mobile-clash-setup.md         # iOS Clash Plus / Mihomo local YAMLs, DoH & mobile usage discipline
-│   └── 06-audit-and-trace-cleanup.md    # Extension leak check, OAuth default-browser trap & trace cleanup
+│   ├── 06-audit-and-trace-cleanup.md    # Extension leak check, OAuth default-browser trap & trace cleanup
+│   └── 07-server-migration.md           # Zero-reinstall VPS migration SOP & dual-IP cutover checklist
 └── scripts/
     ├── verify_ip_purity.py              # Zero-dependency IP ASN/hosting/proxy & egress verifier
     └── audit_mac_isolation.sh           # Read-only macOS isolation & hardening audit script
